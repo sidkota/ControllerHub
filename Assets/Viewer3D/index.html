@@ -1,0 +1,406 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>ControllerHub 3D Viewport</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: radial-gradient(circle at 50% 42%, #17233b 0%, #0b101d 100%);
+      user-select: none;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+    #hint {
+      position: fixed;
+      bottom: 10px;
+      left: 12px;
+      color: rgba(148, 163, 184, 0.78);
+      font-family: 'Segoe UI', sans-serif;
+      font-size: 11px;
+      pointer-events: none;
+    }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./vendor/three.module.min.js"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="hint">Drag to orbit · Scroll to zoom</div>
+  <script type="module">
+    import * as THREE from 'three';
+    import { GLTFLoader } from './vendor/loaders/GLTFLoader.js';
+    import { OrbitControls } from './vendor/controls/OrbitControls.js';
+
+    const DUALSENSE_MAP = {
+      cross: 'south', circle: 'east', square: 'west', triangle: 'north',
+      l1: 'lb', r1: 'rb', l2: 'lt', r2: 'rt',
+      create: 'view', options: 'menu',
+      leftStick: 'ls', rightStick: 'rs',
+      up: 'up', down: 'down', left: 'left', right: 'right',
+      ps: 'guide', touchpad: 'touchpad'
+    };
+
+    const XBOX_MAP = {
+      a: 'south', b: 'east', x: 'west', y: 'north',
+      lb: 'lb', rb: 'rb', lt: 'lt', rt: 'rt',
+      view: 'view', menu: 'menu',
+      leftStick: 'ls', rightStick: 'rs',
+      guide: 'guide'
+    };
+
+    const XBOX_DPAD_KEYS = ['up', 'down', 'left', 'right'];
+
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.1, 100);
+    camera.position.set(0, 2.0, 4.6);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    document.body.appendChild(renderer.domElement);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.enablePan = false;
+    controls.minDistance = 2.5;
+    controls.maxDistance = 8.0;
+
+    scene.add(new THREE.AmbientLight(0xffffff, 1.35));
+    const keyLight = new THREE.DirectionalLight(0xffffff, 2.4);
+    keyLight.position.set(3, 5, 6);
+    scene.add(keyLight);
+    const rimLight = new THREE.DirectionalLight(0x9cbfff, 1.5);
+    rimLight.position.set(-4, 1.5, -2.5);
+    scene.add(rimLight);
+
+    const rootPose = new THREE.Group();
+    scene.add(rootPose);
+
+    const loader = new GLTFLoader();
+    const modelCache = {};
+    let activeModelKind = null;
+    let activeRig = null;
+    let lastTintHex = '';
+    let latestState = null;
+
+    // Gyro orientation helper (ported from Online-Controller-Tester dualsenseOrientation.ts)
+    const levelGravity = new THREE.Vector3(0, 0, -1);
+    const motionQuat = new THREE.Quaternion();
+    const restingQuat = new THREE.Quaternion();
+    let motionInit = false;
+    let lastMotionTime = null;
+    let latestGravity = null;
+
+    function resetMotion() {
+      motionQuat.identity();
+      motionInit = false;
+      lastMotionTime = null;
+      latestGravity = null;
+    }
+
+    function recenterMotion() {
+      if (latestGravity) {
+        motionQuat.setFromUnitVectors(latestGravity, levelGravity);
+      }
+    }
+
+    function updateOrientation(state, nowMs) {
+      if (!state || !state.trackMotion) return;
+      const accel = new THREE.Vector3(state.accel.x, state.accel.y, state.accel.z);
+      const mag = accel.length();
+      const valid = mag > 0.75 && mag < 1.25;
+      if (valid) {
+        accel.divideScalar(mag);
+        latestGravity = accel.clone();
+        if (!motionInit) {
+          motionQuat.setFromUnitVectors(accel, levelGravity);
+          motionInit = true;
+        }
+      }
+      const dt = lastMotionTime === null ? 0 : Math.min(0.05, Math.max(0, (nowMs - lastMotionTime) / 1000));
+      lastMotionTime = nowMs;
+      if (!motionInit || !dt) return;
+
+      const angVel = new THREE.Vector3(state.gyro.x, -state.gyro.z, state.gyro.y);
+      const spd = angVel.length();
+      if (spd > 0.08) {
+        const step = new THREE.Quaternion().setFromAxisAngle(
+          angVel.divideScalar(spd), spd * Math.PI / 180 * dt
+        );
+        motionQuat.multiply(step).normalize();
+      }
+      if (valid) {
+        const measured = accel.clone().applyQuaternion(motionQuat);
+        const corr = new THREE.Quaternion().setFromUnitVectors(measured, levelGravity);
+        const target = corr.multiply(motionQuat);
+        motionQuat.slerp(target, 1 - Math.exp(-2 * dt)).normalize();
+      }
+    }
+
+    function buildDualSenseRig(gltfScene) {
+      const model = gltfScene.clone(true);
+      const ctrls = [];
+      const shellMats = [];
+      model.traverse((obj) => {
+        if (!(obj instanceof THREE.Mesh) || !(obj.material instanceof THREE.MeshStandardMaterial)) return;
+        obj.material = obj.material.clone();
+        if (obj.name in DUALSENSE_MAP) {
+          obj.material.emissive.set('#168cff');
+          obj.material.emissiveIntensity = 0;
+          ctrls.push({ mesh: obj, origin: obj.position.clone(), material: obj.material, pressure: 0 });
+        } else if (obj.name.toLowerCase().includes('body') || obj.name.toLowerCase().includes('shell') || obj.name.toLowerCase().includes('cover')) {
+          shellMats.push({ mat: obj.material, baseColor: obj.material.color.clone() });
+        }
+      });
+      const wrap = new THREE.Group();
+      wrap.position.set(0, 0, -0.6);
+      wrap.add(model);
+      return { kind: 'dualsense', node: wrap, controls: ctrls, shellMats };
+    }
+
+    function addXboxHighlight(material, highlight, directions) {
+      material.onBeforeCompile = (shader) => {
+        shader.uniforms.inputHighlight = highlight;
+        shader.uniforms.inputHighlightColor = { value: new THREE.Color('#ffffff').multiplyScalar(0.95) };
+        let amount = 'inputHighlight';
+        if (directions) {
+          for (const d of XBOX_DPAD_KEYS) shader.uniforms[`input_${d}`] = directions[d];
+          shader.vertexShader = `varying vec2 inputDpadPosition;\n${shader.vertexShader}`
+            .replace('#include <begin_vertex>', '#include <begin_vertex>\ninputDpadPosition = position.xy;');
+          shader.fragmentShader = `varying vec2 inputDpadPosition;\nuniform float input_up, input_down, input_left, input_right;\n${shader.fragmentShader}`;
+          amount = '(abs(inputDpadPosition.x) > abs(inputDpadPosition.y) ? (inputDpadPosition.x > 0.0 ? input_right : input_left) : (inputDpadPosition.y > 0.0 ? input_up : input_down))';
+        }
+        shader.fragmentShader = `uniform float inputHighlight;\nuniform vec3 inputHighlightColor;\n${shader.fragmentShader}`
+          .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>\ntotalEmissiveRadiance = mix(totalEmissiveRadiance, inputHighlightColor, ${amount});`);
+      };
+      material.customProgramCacheKey = () => directions ? 'xbox-dpad-v1' : 'xbox-btn-v1';
+    }
+
+    function buildXboxRig(gltfScene) {
+      const model = gltfScene.clone(true);
+      const dpad = model.getObjectByName('dpad');
+      const ctrls = [];
+      const shellMats = [];
+      const directions = {};
+
+      for (const name of Object.keys(XBOX_MAP)) {
+        const object = model.getObjectByName(name);
+        if (!object) continue;
+        const highlights = [];
+        object.traverse((child) => {
+          if (!(child instanceof THREE.Mesh)) return;
+          const origs = Array.isArray(child.material) ? child.material : [child.material];
+          const clones = origs.map((orig) => {
+            const mat = orig.clone();
+            const hl = { value: 0 };
+            addXboxHighlight(mat, hl);
+            highlights.push(hl);
+            return mat;
+          });
+          child.material = Array.isArray(child.material) ? clones : clones[0];
+        });
+        ctrls.push({ object, origin: object.position.clone(), pressure: 0, highlights });
+      }
+
+      if (dpad) {
+        for (const dir of XBOX_DPAD_KEYS) {
+          const sector = dpad.getObjectByName(`dpad_${dir}`);
+          if (sector instanceof THREE.Mesh && sector.material instanceof THREE.MeshStandardMaterial) {
+            const mat = sector.material.clone();
+            const hl = { value: 0 };
+            sector.material = mat;
+            directions[dir] = hl;
+            addXboxHighlight(mat, hl, directions);
+          }
+        }
+      }
+
+      const shell = model.getObjectByName('shell');
+      if (shell) {
+        shell.traverse((child) => {
+          if (child instanceof THREE.Mesh && child.material instanceof THREE.MeshStandardMaterial) {
+            child.material = child.material.clone();
+            shellMats.push({ mat: child.material, baseColor: child.material.color.clone() });
+          }
+        });
+      }
+
+      return { kind: 'xbox', node: model, controls: ctrls, dpad, dpadOrigin: dpad ? dpad.position.clone() : null, directions, shellMats };
+    }
+
+    function applyShellTint(rig, tintHex) {
+      if (!rig || !tintHex || tintHex === lastTintHex) return;
+      lastTintHex = tintHex;
+      const tint = new THREE.Color(tintHex);
+      for (const entry of rig.shellMats) {
+        entry.mat.color.copy(entry.baseColor).lerp(tint, 0.38);
+      }
+    }
+
+    async function ensureModel(kind) {
+      if (activeModelKind === kind && activeRig) return;
+      activeModelKind = kind;
+      lastTintHex = '';
+
+      while (rootPose.children.length > 0) {
+        rootPose.remove(rootPose.children[0]);
+      }
+
+      if (!modelCache[kind]) {
+        const path = kind === 'dualsense'
+          ? '../Models3D/dualsense-animated.glb'
+          : '../Models3D/xbox-elite-animated.gltf';
+        const gltf = await loader.loadAsync(path);
+        modelCache[kind] = gltf.scene;
+      }
+
+      activeRig = kind === 'dualsense'
+        ? buildDualSenseRig(modelCache[kind])
+        : buildXboxRig(modelCache[kind]);
+
+      if (activeModelKind === kind) {
+        rootPose.add(activeRig.node);
+        if (latestState?.tintHex) applyShellTint(activeRig, latestState.tintHex);
+      }
+    }
+
+    function animateRig(rig, state, delta) {
+      if (!rig || !state) return;
+      const blend = 1 - Math.exp(-35 * Math.min(delta, 0.1));
+      const axes = state.axes || [0, 0, 0, 0];
+      const trigs = state.triggers || [0, 0];
+      const btns = state.buttons || {};
+
+      if (rig.kind === 'dualsense') {
+        for (const c of rig.controls) {
+          const { mesh, origin, material } = c;
+          const mapped = DUALSENSE_MAP[mesh.name];
+          const isTrig = mesh.name === 'l2' || mesh.name === 'r2';
+          const target = isTrig ? (mesh.name === 'l2' ? trigs[0] : trigs[1]) : (btns[mapped] ? 1 : 0);
+          c.pressure = THREE.MathUtils.lerp(c.pressure, target, blend);
+          mesh.position.copy(origin);
+
+          if (mesh.name.endsWith('Stick')) {
+            const left = mesh.name === 'leftStick';
+            const x = left ? axes[0] : axes[2];
+            const y = left ? axes[1] : axes[3];
+            mesh.rotation.x = THREE.MathUtils.lerp(mesh.rotation.x, y * 0.35, blend);
+            mesh.rotation.y = THREE.MathUtils.lerp(mesh.rotation.y, x * 0.35, blend);
+            mesh.position.z -= 0.035 * c.pressure;
+            material.emissiveIntensity = Math.max(c.pressure, Math.hypot(x, y) * 0.35);
+          } else {
+            mesh.rotation.x = isTrig ? -0.45 * c.pressure : 0;
+            if (!isTrig) {
+              if (mesh.name === 'l1' || mesh.name === 'r1') mesh.position.y -= 0.035 * c.pressure;
+              else mesh.position.z -= 0.025 * c.pressure;
+            }
+            material.emissiveIntensity = c.pressure * 0.85;
+          }
+        }
+      } else {
+        for (const c of rig.controls) {
+          const { object, origin, highlights } = c;
+          const mapped = XBOX_MAP[object.name];
+          const isTrig = object.name === 'lt' || object.name === 'rt';
+          const target = isTrig ? (object.name === 'lt' ? trigs[0] : trigs[1]) : (btns[mapped] ? 1 : 0);
+          c.pressure = THREE.MathUtils.lerp(c.pressure, target, blend);
+          let hl = c.pressure;
+          object.position.copy(origin);
+
+          if (object.name.endsWith('Stick')) {
+            const left = object.name === 'leftStick';
+            const x = left ? axes[0] : axes[2];
+            const y = left ? axes[1] : axes[3];
+            object.rotation.x = THREE.MathUtils.lerp(object.rotation.x, y * 0.3, blend);
+            object.rotation.y = THREE.MathUtils.lerp(object.rotation.y, x * 0.3, blend);
+            object.position.z -= 0.025 * c.pressure;
+            hl = Math.max(c.pressure, Math.min(1, Math.hypot(x, y)) * 0.45);
+          } else if (isTrig) {
+            object.rotation.x = -0.4 * c.pressure;
+          } else if (object.name === 'lb' || object.name === 'rb') {
+            object.position.y -= 0.025 * c.pressure;
+          } else {
+            object.position.z -= 0.02 * c.pressure;
+          }
+          for (const u of highlights) u.value = hl;
+        }
+        if (rig.dpad && rig.dpadOrigin) {
+          for (const dir of XBOX_DPAD_KEYS) {
+            if (rig.directions[dir]) {
+              rig.directions[dir].value = THREE.MathUtils.lerp(rig.directions[dir].value, btns[dir] ? 1 : 0, blend);
+            }
+          }
+          const up = rig.directions.up?.value ?? 0;
+          const down = rig.directions.down?.value ?? 0;
+          const left = rig.directions.left?.value ?? 0;
+          const right = rig.directions.right?.value ?? 0;
+          rig.dpad.rotation.x = (down - up) * 0.12;
+          rig.dpad.rotation.y = (right - left) * 0.12;
+          rig.dpad.position.copy(rig.dpadOrigin);
+          rig.dpad.position.z -= Math.max(up, down, left, right) * 0.012;
+        }
+      }
+    }
+
+    if (window.chrome?.webview) {
+      window.chrome.webview.addEventListener('message', (event) => {
+        const data = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
+        if (data.command === 'resetCamera') {
+          camera.position.set(0, 2.0, 4.6);
+          controls.target.set(0, 0, 0);
+          controls.update();
+          return;
+        }
+        if (data.command === 'recenterMotion') {
+          recenterMotion();
+          return;
+        }
+        latestState = data;
+        if (data.model && data.model !== activeModelKind) {
+          resetMotion();
+          ensureModel(data.model);
+        }
+        if (activeRig && data.tintHex) {
+          applyShellTint(activeRig, data.tintHex);
+        }
+        updateOrientation(data, performance.now());
+      });
+    } else {
+      ensureModel('dualsense');
+    }
+
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    const clock = new THREE.Clock();
+    function renderLoop() {
+      requestAnimationFrame(renderLoop);
+      const dt = clock.getDelta();
+      controls.update();
+      const targetQ = latestState?.trackMotion ? motionQuat : restingQuat;
+      rootPose.quaternion.slerp(targetQ, 1 - Math.exp(-18 * dt));
+      if (activeRig && latestState) {
+        animateRig(activeRig, latestState, dt);
+      }
+      renderer.render(scene, camera);
+    }
+    renderLoop();
+  </script>
+</body>
+</html>

@@ -1,0 +1,13 @@
+bin/
+obj/
+publish/
+dist/
+.vs/
+.vscode/
+*.user
+*.suo
+*.log
+*.exe
+*.zip
+TestResults/
+.WebView2/

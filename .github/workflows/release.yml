@@ -1,0 +1,88 @@
+name: Build & Release
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-package:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Determine version
+        id: ver
+        shell: pwsh
+        run: |
+          if ("${{ github.ref }}" -match '^refs/tags/v(.+)$') {
+            $v = $Matches[1]
+          } else {
+            $v = '0.9.0'
+          }
+          $clean = ($v -split '-')[0]
+          echo "version=$v" >> $env:GITHUB_OUTPUT
+          echo "numeric=$clean.0" >> $env:GITHUB_OUTPUT
+
+      - name: Restore & build Release
+        run: |
+          dotnet restore ControllerHub.sln
+          dotnet build ControllerHub.sln -c Release --no-restore
+
+      - name: Publish self-contained win-x64
+        run: |
+          dotnet publish ControllerHub.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -p:PublishSingleFile=true `
+            -p:IncludeNativeLibrariesForSelfExtract=true `
+            -p:Version=${{ steps.ver.outputs.version }} `
+            -p:AssemblyVersion=${{ steps.ver.outputs.numeric }} `
+            -p:FileVersion=${{ steps.ver.outputs.numeric }} `
+            -o publish/win-x64
+
+      - name: Create portable zip archive
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Compress-Archive -Path "publish/win-x64/*" -DestinationPath "dist/ControllerHub-${{ steps.ver.outputs.version }}-win-x64-portable.zip" -Force
+
+      - name: Build Inno Setup installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          & $iscc "/DMyAppVersion=${{ steps.ver.outputs.version }}" "/DPublishDir=..\publish\win-x64" "installer\ControllerHub.iss"
+
+      - name: Upload workflow build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ControllerHub-${{ steps.ver.outputs.version }}-win-x64
+          path: dist/*
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Controller Hub v${{ steps.ver.outputs.version }}
+          prerelease: ${{ startsWith(github.ref_name, 'v0.') || contains(github.ref_name, '-') }}
+          generate_release_notes: true
+          files: |
+            dist/*.exe
+            dist/*.zip

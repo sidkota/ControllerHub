@@ -1,0 +1,74 @@
+<Window x:Class="ControllerHub.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:views="clr-namespace:ControllerHub.Views"
+        Title="Controller Hub"
+        Width="1220"
+        Height="780"
+        MinWidth="900"
+        MinHeight="600"
+        WindowStartupLocation="CenterScreen"
+        Background="#0B101D"
+        Foreground="#F1F5F9"
+        Icon="Resources/Icons/logo_black.ico">
+    <Window.Resources>
+        <LinearGradientBrush x:Key="MainBgGradient" StartPoint="0,0" EndPoint="1,1">
+            <GradientStop Color="#0B101D" Offset="0"/>
+            <GradientStop Color="#10182C" Offset="0.6"/>
+            <GradientStop Color="#0D1322" Offset="1"/>
+        </LinearGradientBrush>
+    </Window.Resources>
+
+    <Grid Background="{StaticResource MainBgGradient}">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="64"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <!-- Top Navigation Header -->
+        <Border Grid.Row="0" BorderBrush="#1E293B" BorderThickness="0,0,0,1" Padding="24,0">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <Border Width="32" Height="32" CornerRadius="8" Background="#0070F3" Margin="0,0,12,0">
+                        <TextBlock Text="🎮" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Border>
+                    <StackPanel VerticalAlignment="Center">
+                        <TextBlock Text="Controller Hub" FontSize="17" FontWeight="SemiBold" Foreground="#F8FAFC"/>
+                        <TextBlock Text="Xbox · PlayStation" FontSize="11" Foreground="#94A3B8"/>
+                    </StackPanel>
+                </StackPanel>
+
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Border Background="#162033" BorderBrush="#26334D" BorderThickness="1" CornerRadius="14" Padding="12,5" Margin="0,0,12,0">
+                        <StackPanel Orientation="Horizontal">
+                            <Ellipse Width="8" Height="8"
+                                     Fill="{Binding ConnectedCount, Converter={StaticResource StatusDotBrush}, Mode=OneWay}"
+                                     Margin="0,0,7,0" VerticalAlignment="Center"/>
+                            <TextBlock VerticalAlignment="Center" FontSize="12" Foreground="#CBD5E1">
+                                <Run Text="{Binding ConnectedCount, Mode=OneWay}"/>
+                                <Run Text="Connected"/>
+                            </TextBlock>
+                        </StackPanel>
+                    </Border>
+
+                    <Button Content="Accessories" Style="{StaticResource SecondaryButtonStyle}"
+                            Command="{Binding ShowDashboardCommand}" Margin="0,0,8,0"/>
+                    <Button Content="⚙ Settings" Style="{StaticResource SecondaryButtonStyle}"
+                            Command="{Binding ShowSettingsCommand}"/>
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- Active Screen -->
+        <Grid Grid.Row="1">
+            <views:DashboardView Visibility="{Binding IsDashboardActive, Converter={StaticResource BoolToVis}}"/>
+            <views:TestModeView Visibility="{Binding IsTestModeActive, Converter={StaticResource BoolToVis}}"/>
+            <views:SettingsView Visibility="{Binding IsSettingsActive, Converter={StaticResource BoolToVis}}"/>
+        </Grid>
+    </Grid>
+</Window>
